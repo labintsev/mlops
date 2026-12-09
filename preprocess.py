@@ -1,5 +1,6 @@
 import os
 import re
+import sys
 import glob
 import pandas as pd
 
@@ -109,8 +110,42 @@ def process_excel_file(path: str) -> pd.DataFrame:
     return pd.DataFrame(rows)
 
 
+RAW_COLUMNS = ["id", "rooms", "area", "floor", "total_floors", "price", "source_file"]
+
+
+def build_train_features(raw: pd.DataFrame) -> pd.DataFrame:
+    """Преобразует извлечённые признаки к формату features/train_features.csv для train.py."""
+    rooms = pd.to_numeric(raw["rooms"], errors="coerce")
+    area = pd.to_numeric(raw["area"], errors="coerce")
+    floor = pd.to_numeric(raw["floor"], errors="coerce")
+    total_floors = pd.to_numeric(raw["total_floors"], errors="coerce")
+    price = pd.to_numeric(raw["price"], errors="coerce")
+
+    features = pd.DataFrame({
+        "id": raw["id"].values,
+        "total_meters": area.astype("float64"),
+        "floors_count": total_floors.astype("Int64"),
+        "rooms_1": (rooms == 1).astype("int64"),
+        "rooms_2": (rooms == 2).astype("int64"),
+        "rooms_3": (rooms >= 3).astype("int64"),
+        "first_floor": (floor == 1),
+        "last_floor": (floor == total_floors) & floor.notna() & total_floors.notna(),
+        "price": price.astype("float64"),
+        "source_file": raw["source_file"].values,
+    })
+
+    features = features.dropna(subset=["total_meters", "floors_count", "price"])
+    features = features[(features["price"] > 0) & (features["total_meters"] > 0)]
+    return features.reset_index(drop=True)
+
+
 def main(folder: str, out_dir: str = "features",
-         out_name: str = "raw_features.csv"):
+         out_name: str = "raw_features.csv",
+         train_name: str = "train_features.csv"):
+    # На Windows консоль по умолчанию cp1251 — иначе падаем на стрелках/эмодзи
+    if hasattr(sys.stdout, "reconfigure"):
+        sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+
     files = glob.glob(os.path.join(folder, "*.xls*"))
     if not files:
         print(f"В папке '{folder}' не найдено Excel-файлов.")
@@ -134,8 +169,7 @@ def main(folder: str, out_dir: str = "features",
         return
 
     result = pd.concat(all_frames, ignore_index=True)
-    cols = ["id", "rooms", "area", "floor", "total_floors", "price", "source_file"]
-    result = result[cols]
+    result = result[RAW_COLUMNS]
 
     if result["id"].notna().any():
         before = len(result)
@@ -143,9 +177,14 @@ def main(folder: str, out_dir: str = "features",
         if before != len(result):
             print(f"Удалено дублей по id: {before - len(result)}")
 
-    combined_path = os.path.join(out_dir, out_name)
-    result.to_csv(combined_path, index=False, encoding="utf-8-sig")
-    print(f"\nИтого сохранено {len(result)} строк в '{combined_path}'")
+    raw_path = os.path.join(out_dir, out_name)
+    result.to_csv(raw_path, index=False, encoding="utf-8-sig")
+    print(f"\nИтого сохранено {len(result)} строк в '{raw_path}'")
+
+    train_features = build_train_features(result)
+    train_path = os.path.join(out_dir, train_name)
+    train_features.to_csv(train_path, index=False, encoding="utf-8-sig")
+    print(f"Признаки для train.py ({len(train_features)} строк) сохранены в '{train_path}'")
 
 
 if __name__ == "__main__":
