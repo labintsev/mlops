@@ -14,3 +14,5 @@ locust
 openpyxl 
 mlflow
 ruff
+haystack-ai
+ollama-haystack

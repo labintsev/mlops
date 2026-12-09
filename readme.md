@@ -57,6 +57,27 @@ API endpoint доступен  по ссылке `http://127.0.0.1:5000/api/numb
 * Этаж квартиры
 * Этажей в доме
 
+### RAG-чат по описаниям объявлений (Ollama + Haystack)
+Сервис умеет подбирать квартиры по текстовому описанию с помощью локальной LLM.
+
+1. Извлеките описания объявлений из `data/*.xlsx` в SQLite-базу:
+```bash
+python extract_descriptions.py
+# по умолчанию: features/listings.db, таблица listing_descriptions
+```
+2. Установите Ollama, запустите сервер и загрузите модели:
+```bash
+ollama serve
+ollama pull nomic-embed-text  # модель эмбеддингов для векторизации описаний
+ollama pull qwen3.8:latest    # LLM для генерации ответов (или укажите свою)
+```
+3. Запустите сервис и откройте `http://127.0.0.1:5500` — на странице появится окно чата
+   «Подбор квартиры по описанию». API: `POST /api/chat` с телом `{"question": "..."}`.
+
+Настройки моделей задаются в `.env` (`OLLAMA_URL`, `OLLAMA_EMBED_MODEL`, `OLLAMA_LLM_MODEL`,
+`LISTINGS_DB_PATH`, `RAG_TOP_K`). Описания векторизуются один раз при первом запросе,
+поиск и ответ выполняются локально в Ollama, логика RAG находится в `service/llm_chat.py`.
+
 
 ## Содержание курса
 
