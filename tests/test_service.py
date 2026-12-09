@@ -91,3 +91,52 @@ def test_api_predict_and_sqlite_logging(client):
     dash_resp = client.get("/dashboard")
     assert dash_resp.status_code == 200
     assert "ci_ridge_model" in dash_resp.get_data(as_text=True)
+
+
+def test_chat_requires_auth_and_question(client):
+    """POST /api/chat требует токен и непустой вопрос."""
+    resp_unauth = client.post("/api/chat", json={"question": "двухкомнатная"})
+    assert resp_unauth.status_code == 401
+
+    resp_empty = client.post(
+        "/api/chat",
+        json={"question": "   "},
+        headers={"Authorization": "Bearer test-ci-token"},
+    )
+    assert resp_empty.status_code == 400
+
+
+def test_chat_returns_answer_and_documents(client, monkeypatch):
+    """Успешный ответ RAG-чата отдаётся в формате {answer, documents}."""
+    fake_result = {
+        "answer": "Нашлась одна квартира.",
+        "documents": [{"id": "1", "address": "Москва", "price": 10_000_000}],
+    }
+    monkeypatch.setattr(flask_app.llm_chat, "ask", lambda question: fake_result)
+
+    resp = client.post(
+        "/api/chat",
+        json={"question": "квартира с ремонтом"},
+        headers={"Authorization": "Bearer test-ci-token"},
+    )
+    assert resp.status_code == 200
+    body = resp.get_json()
+    assert body["status"] == "success"
+    assert body["data"]["answer"] == "Нашлась одна квартира."
+    assert body["data"]["documents"][0]["id"] == "1"
+
+
+def test_chat_reports_rag_errors(client, monkeypatch):
+    """Ошибки RAG-движка возвращаются как 503 с понятным текстом."""
+    def failing_ask(question):
+        raise flask_app.llm_chat.ChatError("Ollama недоступна")
+
+    monkeypatch.setattr(flask_app.llm_chat, "ask", failing_ask)
+
+    resp = client.post(
+        "/api/chat",
+        json={"question": "квартира"},
+        headers={"Authorization": "Bearer test-ci-token"},
+    )
+    assert resp.status_code == 503
+    assert "Ollama" in resp.get_json()["data"]
