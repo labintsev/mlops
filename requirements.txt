@@ -16,3 +16,4 @@ mlflow
 ruff
 haystack-ai
 ollama-haystack
+sqlite-vec
