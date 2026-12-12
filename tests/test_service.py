@@ -1,5 +1,7 @@
 import os
 import sys
+from types import SimpleNamespace
+
 import numpy as np
 import pandas as pd
 import pytest
@@ -140,3 +142,94 @@ def test_chat_reports_rag_errors(client, monkeypatch):
     )
     assert resp.status_code == 503
     assert "Ollama" in resp.get_json()["data"]
+
+
+def _sample_listings():
+    return [
+        {
+            "id": "1",
+            "url": "https://domclick.ru/card/sale__flat__1",
+            "description": "Светлая квартира с видом на парк",
+            "rooms": 2,
+            "area": 54.0,
+            "floor": 5,
+            "total_floors": 9,
+            "price": 15_000_000,
+            "address": "Москва, Парковая 1",
+            "metro": "Парковая",
+            "source_file": "test.xlsx",
+        },
+        {
+            "id": "2",
+            "url": "https://domclick.ru/card/sale__flat__2",
+            "description": "Компактная студия около метро",
+            "rooms": 0,
+            "area": 25.0,
+            "floor": 2,
+            "total_floors": 12,
+            "price": 8_000_000,
+            "address": "Москва, Центральная 2",
+            "metro": "Центральная",
+            "source_file": "test.xlsx",
+        },
+    ]
+
+
+def test_rag_engine_searches_populated_index(tmp_path, monkeypatch):
+    """Движок ищет по эмбеддингам, которые заранее записал extract_descriptions.py."""
+    import extract_descriptions as ed
+
+    vector_store = flask_app.llm_chat.vector_store
+    db_path = str(tmp_path / "listings.db")
+    listings = _sample_listings()
+    ed.save_listings(listings, db_path)
+
+    monkeypatch.setattr(
+        vector_store,
+        "embed_texts",
+        lambda texts, **kwargs: [[1.0, 0.0] if "парк" in text.lower() else [0.0, 1.0] for text in texts],
+    )
+    conn = vector_store.connect(db_path)
+    try:
+        vector_store.index_documents(
+            conn,
+            [{"id": item["id"], "text": vector_store.build_content(item)} for item in listings],
+            model="test-embed",
+        )
+    finally:
+        conn.close()
+
+    monkeypatch.setenv("LISTINGS_DB_PATH", db_path)
+    monkeypatch.setenv("OLLAMA_EMBED_MODEL", "test-embed")
+
+    captured = {}
+
+    class FakePipeline:
+        def run(self, data, **kwargs):
+            captured["documents"] = data["prompt"]["documents"]
+            return {"llm": {"replies": [SimpleNamespace(text="Ответ ассистента")]}}
+
+    monkeypatch.setattr(flask_app.llm_chat, "_build_generation_pipeline", lambda cfg: FakePipeline())
+
+    engine = flask_app.llm_chat._RagEngine()
+    result = engine.ask("Нужна квартира рядом с парком")
+
+    assert result["answer"] == "Ответ ассистента"
+    assert [doc["id"] for doc in result["documents"]] == ["1", "2"]
+    assert result["documents"][0]["score"] > result["documents"][1]["score"]
+    assert captured["documents"][0].content.startswith("Адрес: Москва, Парковая 1")
+
+
+def test_rag_engine_reports_index_not_built(tmp_path, monkeypatch):
+    """Если эмбеддинги ещё не посчитаны, движок подсказывает запустить extract_descriptions.py."""
+    import extract_descriptions as ed
+
+    db_path = str(tmp_path / "listings.db")
+    ed.save_listings(_sample_listings(), db_path)
+    monkeypatch.setenv("LISTINGS_DB_PATH", db_path)
+
+    engine = flask_app.llm_chat._RagEngine()
+    with pytest.raises(flask_app.llm_chat.ChatError) as excinfo:
+        engine.ask("квартира")
+
+    assert "extract_descriptions.py" in str(excinfo.value)

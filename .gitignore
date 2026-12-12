@@ -1,5 +1,6 @@
 *.pyc
 *.log
+logs/
 data/
 features/
 mlruns/
